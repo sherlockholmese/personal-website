@@ -56,17 +56,48 @@
 		...(headerPhotograph ? [headerPhotograph] : []),
 		...photographs
 	]);
-	let selectedPhoto = $derived(findPhotograph(orderedPhotographs, initialPhotoSlug));
-	// Alternate photographs between two rows so left-to-right order roughly matches the strip.
-	// Desktop and short stages flatten them back into one ordered row in CSS.
-	let galleryRows = $derived(
-		[0, 1].map((row) =>
-			photographs
-				.map((photograph, index) => ({ photograph, index }))
-				.filter(({ index }) => index % 2 === row)
+	let activeIndex = $derived(
+		Math.max(
+			orderedPhotographs.findIndex((photograph) => photograph.id === activePhotoId),
+			0
 		)
 	);
+	let activePhoto = $derived(orderedPhotographs.at(activeIndex));
+	let selectedPhoto = $derived(findPhotograph(orderedPhotographs, initialPhotoSlug));
+	// Split photographs between two rows. Rows share a height, so a photograph's width is its
+	// aspect ratio. Each photograph goes to whichever row is shorter so far, which keeps left-to-right
+	// order close to the strip's; the last few are then placed by trying every split, so both rows
+	// end as evenly as possible rather than one trailing by a whole photograph. Desktop and short
+	// stages flatten the rows back into one ordered row in CSS.
+	const ROW_BALANCE_TAIL = 8;
 
+	let galleryRows = $derived.by(() => {
+		const rows: { photograph: Photograph; index: number }[][] = [[], []];
+		const widths = [0, 0];
+		const width = (photograph: Photograph) =>
+			photograph.width && photograph.height ? photograph.width / photograph.height : 1.5;
+		const tailStart = Math.max(photographs.length - ROW_BALANCE_TAIL, 0);
+		const place = (index: number, row: number) => {
+			rows[row].push({ photograph: photographs[index], index });
+			widths[row] += width(photographs[index]);
+		};
+		for (let index = 0; index < tailStart; index++) place(index, widths[1] < widths[0] ? 1 : 0);
+
+		// Bit i of a split puts tail photograph i in the bottom row.
+		const tail = photographs.slice(tailStart).map(width);
+		let bestSplit = 0;
+		let bestGap = Infinity;
+		for (let split = 0; split < 1 << tail.length; split++) {
+			let gap = widths[0] - widths[1];
+			tail.forEach((value, i) => (gap += split & (1 << i) ? -value : value));
+			if (Math.abs(gap) < bestGap) {
+				bestGap = Math.abs(gap);
+				bestSplit = split;
+			}
+		}
+		for (let i = 0; i < tail.length; i++) place(tailStart + i, bestSplit & (1 << i) ? 1 : 0);
+		return rows;
+	});
 	/**
 	 * Eases an element's scrollLeft toward a target each frame. Keeps a fractional position so slow
 	 * easing is not lost to whole-pixel rounding.
@@ -143,6 +174,9 @@
 		ends: number[];
 		/** Made non-decreasing so two-row layouts, where neighbours overlap, still map in order. */
 		centers: number[];
+		heights: number[];
+		/** Photographs sit in more than one row, as in the two-row mobile stage. */
+		stacked: boolean;
 		width: number;
 		range: number;
 	};
@@ -216,6 +250,8 @@
 			starts: [],
 			ends: [],
 			centers: [],
+			heights: [],
+			stacked: new Set([...items.values()].map((item) => Math.round(item.top))).size > 1,
 			width: container.clientWidth,
 			range: container.scrollWidth - container.clientWidth
 		};
@@ -224,6 +260,7 @@
 			if (!item) return;
 			track.starts.push(item.left - origin);
 			track.ends.push(item.right - origin);
+			track.heights.push(item.height);
 			track.centers.push(
 				Math.max(item.left + item.width / 2 - origin, track.centers.at(-1) ?? -Infinity)
 			);
@@ -271,6 +308,11 @@
 		}
 		const from = stageEaser.active ? stageEaser.target : galleryStage.scrollLeft;
 		stageEaser.to(galleryStage, from + delta);
+	}
+
+	/** The bucket folder a photograph sits in, or '' at the top level. */
+	function photoFolder(photograph: Photograph) {
+		return photograph.objectKey?.split('/').slice(0, -1).join('/') ?? '';
 	}
 
 	function scrollToPhoto(photograph: Photograph) {
@@ -392,7 +434,9 @@
 		const stageLeft = galleryStage.scrollLeft;
 		if (!nextPhotoShown) updateHint(stageLeft);
 		const position = readingPosition(stageTrack, stageLeft);
-		activePhotoId = orderedPhotographs[Math.round(position)].id;
+		// While a thumbnail is hovered the stage is gliding to it; keep it current rather than
+		// highlighting each photograph the glide passes, or one the reading point rounds to.
+		activePhotoId = stripHoveredPhotoId || orderedPhotographs[currentIndex(position)].id;
 		if (!stripTrack || stripHovered || performance.now() < stripDrivenUntil) return;
 		const left = scrollForPosition(stripTrack, position);
 		if (left !== undefined) setStripScroll(left);
@@ -410,11 +454,33 @@
 	function syncWithStrip() {
 		if (!galleryStage || !galleryStrip || !stageTrack || !stripTrack) return;
 		const position = readingPosition(stripTrack, galleryStrip.scrollLeft);
-		activePhotoId = orderedPhotographs[Math.round(position)].id;
+		// Scrolling the strip moves thumbnails out from under the pointer; the scroll decides.
+		stripHoveredPhotoId = '';
 		const left = scrollForPosition(stageTrack, position);
-		if (left === undefined) return;
-		stageEaser.stop();
-		galleryStage.scrollLeft = left;
+		if (left !== undefined) {
+			stageEaser.stop();
+			galleryStage.scrollLeft = left;
+		}
+		activePhotoId = orderedPhotographs[currentIndex(position)].id;
+	}
+
+	// A single row follows the reading point. Two rows show several photographs at once, so the
+	// current one is whichever fills the most of the stage.
+	function currentIndex(position: number) {
+		if (!galleryStage || !stageTrack?.stacked) return Math.round(position);
+		const { starts, ends, heights, width } = stageTrack;
+		const left = galleryStage.scrollLeft;
+		let best = 0;
+		let bestArea = -1;
+		for (let index = 0; index < starts.length; index++) {
+			const visible = Math.min(ends[index], left + width) - Math.max(starts[index], left);
+			const area = Math.max(visible, 0) * heights[index];
+			if (area > bestArea) {
+				best = index;
+				bestArea = area;
+			}
+		}
+		return best;
 	}
 
 	function setStripScroll(left: number) {
@@ -446,7 +512,6 @@
 		const target = before + (after - before) * (position - index);
 		return Math.min(Math.max(target / (1 + width / range), 0), range);
 	}
-
 	function updateHint(scrollLeft: number) {
 		if (!hintRange) return;
 		if (scrollLeft >= hintRange.end - 1) {
@@ -463,7 +528,7 @@
 
 <section class="photography-gallery" aria-labelledby="photography-heading" out:planeExit>
 	<header class="photography-gallery-header">
-		<Heading level={1} id="photography-heading">Photography (?)</Heading>
+		<Heading level={1} id="photography-heading">Photography</Heading>
 	</header>
 	<div bind:this={galleryStage} class="photography-gallery-stage" onscroll={handleStageScroll}>
 		{#if unavailable}
@@ -478,7 +543,10 @@
 		{#if orderedPhotographs.length}
 			<div bind:this={galleryTrack} class="photography-gallery-track">
 				{#if headerPhotograph}
-					<div class="photography-gallery-cell">
+					<div
+						class="photography-gallery-cell"
+						class:photography-gallery-cell-current={activePhotoId === headerPhotograph.id}
+					>
 						<PhotographyTile
 							photograph={headerPhotograph}
 							height="100vh"
@@ -491,7 +559,11 @@
 					{#each galleryRows as row, rowIndex (rowIndex)}
 						<div class="photography-gallery-row">
 							{#each row as { photograph, index } (photograph.id)}
-								<div class="photography-gallery-cell" style:order={index + 1}>
+								<div
+									class="photography-gallery-cell"
+									class:photography-gallery-cell-current={activePhotoId === photograph.id}
+									style:order={index + 1}
+								>
 									<PhotographyTile
 										{photograph}
 										height="100vh"
@@ -522,10 +594,22 @@
 			aria-label="Next photograph"
 			onclick={showNextPhoto}
 		>
-			<span class="photography-gallery-hint-touch">swipe</span><span
-				class="photography-gallery-hint-pointer">scroll</span
-			> →
+			swipe →
 		</Button>
+		<p class="photography-gallery-caption">
+			<span class="photography-gallery-position">
+				{activeIndex + 1}<span class="photography-gallery-total">/{orderedPhotographs.length}</span>
+			</span>
+			{#if activePhoto && photoFolder(activePhoto)}
+				<span>{photoFolder(activePhoto)}/</span>
+			{/if}
+			{#if activePhoto?.camera}
+				<span class="photography-gallery-camera">{activePhoto.camera}</span>
+			{/if}
+			{#if activePhoto?.date}
+				<time datetime={activePhoto.date}>{activePhoto.date}</time>
+			{/if}
+		</p>
 		<nav
 			bind:this={galleryStrip}
 			class="photography-gallery-strip"
@@ -554,6 +638,9 @@
 						alt=""
 						width={photograph.width ?? 1280}
 						height={photograph.height ?? 960}
+						style:aspect-ratio={photograph.width && photograph.height
+							? `${photograph.width} / ${photograph.height}`
+							: undefined}
 						loading="lazy"
 						decoding="async"
 						data-reveal
@@ -568,11 +655,14 @@
 <PhotographyPhotoViewer photograph={selectedPhoto} onClose={closePhoto} />
 
 <style>
-	/* A fixed header, a horizontal stage of photographs, and a preview strip that scrubs it. */
+	/* A fixed header, a horizontal stage of photographs, a caption for the current one, and a
+	   preview strip that scrubs the stage. */
 	.photography-gallery {
 		--content-inline-padding: var(--space-4);
-		--photography-gap: var(--space-4);
-		--photography-stage-bottom: var(--space-4);
+		--photography-gap: var(--space-6);
+		--photography-stage-bottom: var(--space-3);
+		/* Photographs either side of the current one recede so it leads the stage. */
+		--photography-recede: 0.7;
 		/* The stage clips vertically, so it must hold the outline drawn outside each photograph. */
 		--photography-ring-room: calc(var(--focus-width) + var(--focus-offset));
 		--photography-header-gap: var(--space-4);
@@ -581,7 +671,7 @@
 		z-index: var(--layer-panel);
 		display: grid;
 		min-height: 0;
-		grid-template-rows: auto minmax(0, 1fr) auto;
+		grid-template-rows: auto minmax(0, 1fr) auto auto;
 		overflow: hidden;
 		background: var(--surface);
 	}
@@ -595,8 +685,10 @@
 		flex: none;
 	}
 
+	/* Keeps the page title's colour at a smaller scale, so the photographs lead. */
 	.photography-gallery-header :global(.ui-heading) {
 		margin: 0;
+		font-size: var(--text-title);
 	}
 
 	.photography-gallery-stage {
@@ -629,6 +721,12 @@
 	.photography-gallery-cell {
 		height: 100cqh;
 		flex: none;
+		opacity: var(--photography-recede);
+	}
+
+	.photography-gallery-cell-current,
+	.photography-gallery-cell:focus-within {
+		opacity: 1;
 	}
 
 	/* Two continuous rows on tall narrow stages; the header photograph spans both. */
@@ -653,6 +751,9 @@
 
 	/* Overlays the stage's bottom-right corner, sharing its grid cell rather than scrolling with it. */
 	:global(.ui-button.photography-gallery-hint) {
+		/* Photographs are positioned, so an unpositioned hint would paint beneath them. */
+		position: relative;
+		z-index: var(--layer-raised);
 		grid-row-start: 2;
 		grid-column-start: 1;
 		align-self: end;
@@ -667,24 +768,52 @@
 		pointer-events: none;
 	}
 
-	.photography-gallery-hint-touch {
-		display: none;
-	}
-
-	@media (pointer: coarse) {
-		.photography-gallery-hint-touch {
-			display: inline;
-		}
-
-		.photography-gallery-hint-pointer {
+	/* Touch screens only: a pointer user sees the strip and scrolls with the wheel. */
+	@media not (pointer: coarse) {
+		:global(.ui-button.photography-gallery-hint) {
 			display: none;
 		}
+	}
+
+	/* One line of facts about the current photograph, aligned with the photograph edges. */
+	.photography-gallery-caption {
+		display: flex;
+		grid-row-start: 3;
+		gap: var(--space-6);
+		margin: 0;
+		padding: 0 var(--content-inline-padding) var(--space-3);
+		overflow: hidden;
+		color: var(--text-muted);
+		font-size: var(--text-caption);
+		line-height: 1.4;
+		white-space: nowrap;
+	}
+
+	/* The camera and lens name is the long field; it truncates first on narrow screens. */
+	.photography-gallery-caption > * {
+		flex: none;
+	}
+
+	.photography-gallery-caption > .photography-gallery-camera {
+		flex: 0 1 auto;
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+
+	.photography-gallery-position {
+		color: var(--text);
+		font-variant-numeric: tabular-nums;
+	}
+
+	.photography-gallery-total {
+		color: var(--text-muted);
 	}
 
 	.photography-gallery-strip {
 		display: flex;
 		flex: none;
-		grid-row-start: 3;
+		grid-row-start: 4;
 		gap: var(--space-2);
 		padding: var(--space-2) var(--content-inline-padding)
 			max(var(--space-2), env(safe-area-inset-bottom));
@@ -705,8 +834,21 @@
 		outline-offset: var(--focus-offset);
 	}
 
+	/* Centre a strip that fits; auto margins collapse to zero once it overflows, unlike centring. */
+	.photography-gallery-thumbnail:first-child {
+		margin-left: auto;
+	}
+
+	.photography-gallery-thumbnail:last-child {
+		margin-right: auto;
+	}
+
+	/* Hover brightens less than the current thumbnail, so the two stay distinguishable. */
 	.photography-gallery-thumbnail:hover,
-	.photography-gallery-thumbnail:focus-visible,
+	.photography-gallery-thumbnail:focus-visible {
+		opacity: 0.8;
+	}
+
 	.photography-gallery-thumbnail-active {
 		opacity: 1;
 	}
@@ -723,7 +865,6 @@
 		display: block;
 		width: auto;
 		height: 100%;
-		aspect-ratio: 1;
 		object-fit: cover;
 	}
 
@@ -731,6 +872,8 @@
 		.photography-gallery {
 			--content-inline-padding: var(--space-2);
 			--photography-gap: var(--space-2);
+			/* Two rows show many photographs at once; dimming all but one would mute the page. */
+			--photography-recede: 1;
 			--photography-stage-bottom: var(--space-3);
 			--photography-header-gap: var(--space-3);
 		}
@@ -738,11 +881,20 @@
 		.photography-gallery-header {
 			padding-top: var(--space-3);
 		}
+
+		.photography-gallery-caption {
+			gap: var(--space-4);
+			padding-bottom: var(--space-2);
+		}
 	}
 
 	@media (prefers-reduced-motion: no-preference) {
 		.photography-gallery {
 			animation: motion-rise var(--motion-normal) var(--ease-enter);
+		}
+
+		.photography-gallery-cell {
+			transition: opacity var(--motion-normal) var(--ease-standard);
 		}
 
 		.photography-gallery-thumbnail {

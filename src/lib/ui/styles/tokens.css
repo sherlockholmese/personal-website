@@ -79,7 +79,8 @@
 
 	@media (max-width: 760px) {
 		:root {
-			--radius-frame: 3px;
+			/* A 1px line cannot draw a small curve cleanly; hairline frames keep square corners. */
+			--radius-frame: 0;
 			--border-frame: 1px;
 			--text-body: 16px;
 			--text-reading: clamp(16px, 4vw, 18px);

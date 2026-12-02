@@ -24,9 +24,10 @@ let cachedCatalog: PhotographyCatalog | undefined;
 let refreshAt = 0;
 let pendingCatalog: Promise<PhotographyCatalog> | undefined;
 
-type Dimensions = { width: number; height: number };
+// Dimensions plus the camera and capture date the gallery caption shows, read in the same pass.
+type Measurement = Pick<Photograph, 'width' | 'height' | 'camera' | 'date'>;
 // Keyed by object key and ETag, so a replaced photograph is measured again.
-const dimensions = new Map<string, Dimensions | null>();
+const dimensions = new Map<string, Measurement | null>();
 let pendingDimensions: Promise<void> | undefined;
 
 export function loadPhotographyCatalog(): Promise<PhotographyCatalog> {
@@ -87,7 +88,7 @@ async function readCatalog(): Promise<PhotographyCatalog> {
 			if (!token || seenTokens.has(token)) throw new Error('Invalid R2 continuation token');
 			seenTokens.add(token);
 		} while (token);
-		const headerKey = (PHOTOGRAPHY_HEADER_KEY ?? 'DSC02177_watermark.jpg').replace(
+		const headerKey = (PHOTOGRAPHY_HEADER_KEY ?? 'Street/DSC02177_watermark.jpg').replace(
 			/^photography\//,
 			''
 		);
@@ -141,7 +142,7 @@ async function measurePhotographs(photos: Photograph[]) {
 		]);
 	for (const photo of photos) {
 		const size = dimensions.get(dimensionKey(photo));
-		if (size) Object.assign(photo, size);
+		if (size) Object.assign(photo, Object.fromEntries(Object.entries(size).filter(([, v]) => v)));
 		Object.assign(photo, photographVariants(photo.src, size?.width));
 	}
 }
@@ -154,11 +155,14 @@ async function measure(photos: Photograph[]) {
 			for (let photo = queue.shift(); photo; photo = queue.shift()) {
 				try {
 					const metadata = await fetchPhotoMetadata(photo.objectKey!, signal);
-					dimensions.set(
-						dimensionKey(photo),
+					const { camera, date } = metadata ?? {};
+					const size =
 						metadata?.width && metadata.height
 							? { width: metadata.width, height: metadata.height }
-							: null
+							: undefined;
+					dimensions.set(
+						dimensionKey(photo),
+						size || camera || date ? { ...size, camera, date } : null
 					);
 				} catch {
 					// Leave it unmeasured; the next catalog refresh tries again.
