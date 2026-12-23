@@ -1,3 +1,5 @@
+import type { HighlightedCode } from './highlighted-code';
+
 export type Theme = 'dark' | 'light';
 
 export const blogSortOptions = [
@@ -27,11 +29,15 @@ export type BlogPostMeta = {
 	tags: string[];
 };
 
-export type BlogPost = BlogPostMeta & {
+export type PostContent = {
 	markdown: string;
 	/** Server-rendered LaTeX, keyed by `mathKey`. */
 	math?: Record<string, string>;
+	/** Highlighting for each fenced code block, in document order; null shows it plain. */
+	code?: (HighlightedCode | null)[];
 };
+
+export type BlogPost = BlogPostMeta & PostContent;
 
 export type RouteLinkEntry = {
 	name: string;

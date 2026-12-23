@@ -1,9 +1,10 @@
 <script lang="ts">
 	/* eslint-disable svelte/no-at-html-tags */
 
-	import 'katex/dist/katex.min.css';
+	import katexStyles from 'katex/dist/katex.min.css?url';
 	import { CodeBlock } from '#lib/ui/index.ts';
 	import DistDownload from './DistDownload.svelte';
+	import { hasRenderedMath } from '../markdown';
 	import type { MdBlock } from '../types';
 
 	let {
@@ -14,6 +15,12 @@
 		compactCode?: boolean;
 	} = $props();
 </script>
+
+<svelte:head>
+	{#if hasRenderedMath(blocks)}
+		<link rel="stylesheet" href={katexStyles} />
+	{/if}
+</svelte:head>
 
 {#each blocks as block, blockIndex (blockIndex)}
 	{#if block.type === 'heading'}

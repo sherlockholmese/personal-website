@@ -4,13 +4,12 @@
 	gutter (hidden on mobile). The copy button reveals on hover where hover exists and is
 	always visible on touch. The block reserves space around the rule for its touch target.
 
-	Pass `html` for markup that is already highlighted, or `highlight` to run Shiki here
-	(`theme` defaults to the site theme). `compact` drops line numbers and shrinks the text.
+	Pass `html` for markup that is already highlighted, or `highlight` to load and run
+	Shiki here. `compact` drops line numbers and shrinks the text.
 -->
 <script lang="ts">
 	import { onDestroy } from 'svelte';
-	import { highlightCode } from '#lib/terminal/markdown.ts';
-	import type { Theme } from '../types';
+	import { highlightedCodeHtml } from '#lib/terminal/highlighted-code.ts';
 	import HighlightedCode from '#lib/HighlightedCode.svelte';
 
 	let {
@@ -19,7 +18,6 @@
 		lineNumbers: numbered = true,
 		compact = false,
 		highlight = false,
-		theme,
 		html,
 		class: className = ''
 	}: {
@@ -28,7 +26,6 @@
 		lineNumbers?: boolean;
 		compact?: boolean;
 		highlight?: boolean;
-		theme?: Theme;
 		/** Pre-highlighted HTML; takes priority over `highlight`. */
 		html?: string;
 		class?: string;
@@ -49,11 +46,12 @@
 	$effect(() => {
 		if (html || !highlight) return;
 		let cancelled = false;
-		const activeTheme: Theme =
-			theme ?? (document.documentElement.dataset.theme === 'light' ? 'light' : 'dark');
-		void highlightCode(code.replace(/\n$/, ''), language, activeTheme).then((result) => {
-			if (!cancelled) highlighted = result;
-		});
+		const source = code.replace(/\n$/, '');
+		void import('#lib/terminal/highlight.ts')
+			.then(({ highlightCode }) => highlightCode(source, language))
+			.then((result) => {
+				if (!cancelled) highlighted = highlightedCodeHtml(source, result);
+			});
 		return () => {
 			cancelled = true;
 		};

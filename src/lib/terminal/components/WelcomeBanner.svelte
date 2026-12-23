@@ -24,7 +24,14 @@
 <section class="welcome" aria-labelledby="welcome-title">
 	<h1 id="welcome-title" class="ui-visually-hidden">Sherlock Holmes</h1>
 	<figure class="welcome-avatar">
-		<img src="/pfp.jpg" alt="Sherlock Holmes profile" class="welcome-avatar-image" />
+		<img
+			src="/pfp.webp"
+			alt="Sherlock Holmes profile"
+			class="welcome-avatar-image"
+			width="800"
+			height="799"
+			fetchpriority="high"
+		/>
 		<figcaption class="welcome-avatar-caption">天生我才必有用，千金散尽还复来</figcaption>
 	</figure>
 

@@ -1,4 +1,4 @@
-import { photographFileName, type Photograph } from '../photography';
+import { photographFileName, type PhotographRef } from '../photography';
 import { commandCatalog } from './help';
 import type { BlogPostMeta } from './types';
 
@@ -14,7 +14,7 @@ export type FileSystem = {
 
 export type VirtualFile =
 	| { kind: 'post'; post: BlogPostMeta }
-	| { kind: 'photograph'; photograph: Photograph }
+	| { kind: 'photograph'; photograph: PhotographRef }
 	| { kind: 'executable'; command: string };
 
 export type FsEntry = {
@@ -25,7 +25,7 @@ export type FsEntry = {
 
 export function createFileSystem(
 	posts: BlogPostMeta[],
-	photographs: Photograph[] = []
+	photographs: PhotographRef[] = []
 ): FileSystem {
 	const files = new Map<string, VirtualFile>();
 	const directories = new Set<string>([ROOT_DIRECTORY, BIN_DIRECTORY, '/home', HOME_DIRECTORY]);

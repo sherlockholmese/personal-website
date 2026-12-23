@@ -12,7 +12,8 @@
 		Text,
 		type LightboxImage
 	} from '#lib/ui/index.ts';
-	import type { BlogPost, MdBlock } from '../types';
+	import type { BlogPost } from '../types';
+	import { parseMarkdown, tokenizeMarkdown } from '../markdown';
 	import { formatPostDate } from '../date';
 	import { pointRatio } from '../geometry';
 	import { prefersReducedMotion } from '../motion';
@@ -24,7 +25,8 @@
 		text: string;
 	};
 
-	let { post, blocks }: { post: BlogPost; blocks: MdBlock[] } = $props();
+	let { post }: { post: BlogPost } = $props();
+	let blocks = $derived(parseMarkdown(tokenizeMarkdown(post.markdown), post.code, post.math));
 	let contentViewport = $state<HTMLDivElement>();
 	let mobileTocOpen = $state(false);
 	let zoomedImage = $state<LightboxImage>();

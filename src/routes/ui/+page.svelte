@@ -254,7 +254,7 @@ export function greet(name: string) {
 		{/each}
 		<Badge variant="solid" tone="success">solid</Badge>
 	</div>
-	<CodeBlock code={sample} language="ts" highlight {theme} />
+	<CodeBlock code={sample} language="ts" highlight />
 	<CodeBlock code="bun run check && bun run lint" language="sh" compact />
 
 	<Divider label="feedback" />
@@ -288,7 +288,7 @@ export function greet(name: string) {
 	<div class="my-[12px] flex flex-wrap gap-[8px]">
 		<Button onclick={() => (dialogOpen = true)}>open dialog</Button>
 		<Button onclick={() => (noticeOpen = true)}>show notice</Button>
-		<Button onclick={() => (lightboxImage = { src: '/pfp.jpg', alt: 'Profile photograph' })}>
+		<Button onclick={() => (lightboxImage = { src: '/pfp.webp', alt: 'Profile photograph' })}>
 			open lightbox
 		</Button>
 	</div>

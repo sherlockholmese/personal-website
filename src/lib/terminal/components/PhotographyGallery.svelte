@@ -1,13 +1,13 @@
 <script lang="ts">
-	import { findPhotograph, type Photograph } from '#lib/photography.ts';
+	import { findPhotograph, photographVariants, type Photograph } from '#lib/photography.ts';
 	import { Button, EmptyState, Heading, revealImage } from '#lib/ui/index.ts';
 	import { planeExit, prefersReducedMotion } from '../motion';
 	import PhotographyTile from './PhotographyTile.svelte';
 	import PhotographyPhotoViewer from './PhotographyPhotoViewer.svelte';
 
 	let {
-		photographs,
-		headerPhotograph,
+		photographs: catalog,
+		headerPhotograph: catalogHeader,
 		unavailable = false,
 		initialPhotoSlug = '',
 		onClose,
@@ -22,6 +22,14 @@
 		onPhotoOpen: (photograph: Photograph) => void;
 		onPhotoClose: () => void;
 	} = $props();
+
+	// The server sends only each photograph's source; its resized copies follow from that.
+	const withVariants = (photograph: Photograph): Photograph => ({
+		...photograph,
+		...photographVariants(photograph)
+	});
+	let photographs = $derived(catalog.map(withVariants));
+	let headerPhotograph = $derived(catalogHeader && withVariants(catalogHeader));
 
 	// Edge zones cover the outer fifth of the strip; speed ramps in quadratically toward the edge.
 	const STRIP_EDGE_RATIO = 0.2;

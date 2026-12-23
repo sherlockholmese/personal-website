@@ -1,7 +1,7 @@
 import { marked, type TokenizerAndRendererExtension, type Tokens } from 'marked';
-import { bundledLanguages, type BundledLanguage } from 'shiki/langs';
-import { slugify } from './text';
-import type { MdBlock, Theme } from './types';
+import { highlightedCodeHtml, type HighlightedCode } from './highlighted-code';
+import { escapeHtml, slugify } from './text';
+import type { MdBlock } from './types';
 
 /**
  * LaTeX math: `$inline$`, `$$display$$` within a paragraph, and `$$` blocks on their own lines.
@@ -71,19 +71,6 @@ function mathHtml(tex: string, display: boolean) {
 	return `<code class="ui-math-source">${source}</code>`;
 }
 
-const highlightedCodeCache = new Map<string, string>();
-const highlightedCodePromises = new Map<string, Promise<string>>();
-type LanguageLoader = (typeof bundledLanguages)[BundledLanguage];
-const languageLoadPromises = new Map<LanguageLoader, Promise<void>>();
-const loadedLanguageLoaders = new Set<LanguageLoader>();
-const MAX_HIGHLIGHT_CACHE_ENTRIES = 128;
-let highlighterPromise: ReturnType<typeof createCodeHighlighter> | undefined;
-let lightThemeLoadPromise: Promise<void> | undefined;
-
-const extraLanguageAliases: Record<string, BundledLanguage> = {
-	nasm: 'asm'
-};
-
 export type MarkdownTokens = ReturnType<typeof marked.lexer>;
 
 export function tokenizeMarkdown(markdown: string): MarkdownTokens {
@@ -92,7 +79,7 @@ export function tokenizeMarkdown(markdown: string): MarkdownTokens {
 
 export function parseMarkdown(
 	tokens: MarkdownTokens,
-	highlightedCode: Record<string, string>,
+	highlightedCode: (HighlightedCode | null)[] = [],
 	math: Record<string, string> = {}
 ): MdBlock[] {
 	const previousMath = renderedMath;
@@ -106,9 +93,10 @@ export function parseMarkdown(
 
 function markdownBlocks(
 	tokens: MarkdownTokens,
-	highlightedCode: Record<string, string>
+	highlightedCode: (HighlightedCode | null)[]
 ): MdBlock[] {
 	const usedHeadingIds = new Map<string, number>();
+	let codeIndex = 0;
 
 	return tokens.flatMap((token): MdBlock[] => {
 		if (token.type === 'heading') {
@@ -147,7 +135,7 @@ function markdownBlocks(
 					type: 'code',
 					language: code.language,
 					code: code.text,
-					html: highlightedCode[code.key] ?? `<pre><code>${escapeHtml(code.text)}</code></pre>`,
+					html: highlightedCodeHtml(code.text, highlightedCode[codeIndex++] ?? undefined),
 					lineCount: code.lineCount
 				}
 			];
@@ -166,24 +154,21 @@ function markdownBlocks(
 	});
 }
 
-export async function highlightMarkdownCode(tokens: MarkdownTokens, theme: Theme) {
-	const codeBlocks = tokens.filter((token): token is Tokens.Code => token.type === 'code');
-
-	if (!codeBlocks.length) return {};
-
-	const entries = await Promise.all(
-		codeBlocks.map(async (block) => {
-			const code = codeBlockInfo(block);
-			const html = await highlightCode(code.text, code.language, theme);
-			return [code.key, html] as const;
-		})
-	);
-
-	return Object.fromEntries(entries);
+/** The markdown's fenced code, in the order `parseMarkdown` places its highlighted HTML. */
+export function codeBlocks(tokens: MarkdownTokens) {
+	return tokens
+		.filter((token): token is Tokens.Code => token.type === 'code')
+		.map((token) => codeBlockInfo(token));
 }
 
-export function codeKey(code: string, language: string) {
-	return `${language}:${code}`;
+/** Whether any block holds KaTeX output, which needs KaTeX's stylesheet. */
+export function hasRenderedMath(blocks: MdBlock[]) {
+	const rendered = (html: string) => html.includes('class="katex');
+	return blocks.some((block) =>
+		block.type === 'list'
+			? block.items.some(rendered)
+			: 'html' in block && block.type !== 'code' && rendered(block.html)
+	);
 }
 
 function codeBlockInfo(block: Tokens.Code) {
@@ -192,117 +177,8 @@ function codeBlockInfo(block: Tokens.Code) {
 	return {
 		language,
 		text,
-		key: codeKey(text, language),
 		lineCount: text.split('\n').length
 	};
-}
-
-export async function highlightCode(code: string, language: string, theme: Theme) {
-	const key = `${theme}:${codeKey(code, language)}`;
-	const cached = highlightedCodeCache.get(key);
-	if (cached) {
-		refreshCacheEntry(highlightedCodeCache, key, cached);
-		return cached;
-	}
-
-	const pending = highlightedCodePromises.get(key);
-	if (pending) return pending;
-
-	const promise = renderHighlightedCode(code, language, theme).then((html) => {
-		highlightedCodePromises.delete(key);
-		refreshCacheEntry(highlightedCodeCache, key, html);
-		trimCache(highlightedCodeCache);
-		return html;
-	});
-	highlightedCodePromises.set(key, promise);
-	return promise;
-}
-
-async function renderHighlightedCode(code: string, language: string, theme: Theme) {
-	try {
-		highlighterPromise ??= createCodeHighlighter();
-		const highlighter = await highlighterPromise;
-		await loadCodeTheme(highlighter, theme);
-		const normalizedLanguage = normalizeHighlightLanguage(language);
-		if (normalizedLanguage !== 'text') {
-			await loadCodeLanguage(highlighter, normalizedLanguage);
-		}
-		return highlighter.codeToHtml(code, {
-			lang: normalizedLanguage,
-			theme: theme === 'dark' ? 'vitesse-dark' : 'vitesse-light'
-		});
-	} catch {
-		return `<pre><code>${escapeHtml(code)}</code></pre>`;
-	}
-}
-
-async function createCodeHighlighter() {
-	const [{ createHighlighterCore }, { createJavaScriptRegexEngine }, { default: vitesseDark }] =
-		await Promise.all([
-			import('@shikijs/core'),
-			import('@shikijs/engine-javascript'),
-			import('@shikijs/themes/vitesse-dark')
-		]);
-
-	return createHighlighterCore({
-		engine: createJavaScriptRegexEngine(),
-		langs: [],
-		themes: [vitesseDark]
-	});
-}
-
-async function loadCodeTheme(
-	highlighter: Awaited<ReturnType<typeof createCodeHighlighter>>,
-	theme: Theme
-) {
-	if (theme === 'dark') return;
-
-	lightThemeLoadPromise ??= import('@shikijs/themes/vitesse-light').then(
-		({ default: vitesseLight }) => highlighter.loadTheme(vitesseLight)
-	);
-	return lightThemeLoadPromise;
-}
-
-function normalizeHighlightLanguage(language: string): BundledLanguage | 'text' {
-	const normalized = language.toLowerCase();
-	if (normalized === 'text' || normalized === 'txt' || normalized === 'plaintext') return 'text';
-	const resolved = extraLanguageAliases[normalized] ?? normalized;
-	return resolved in bundledLanguages ? (resolved as BundledLanguage) : 'text';
-}
-
-async function loadCodeLanguage(
-	highlighter: Awaited<ReturnType<typeof createCodeHighlighter>>,
-	language: BundledLanguage
-) {
-	const loader = bundledLanguages[language];
-	if (loadedLanguageLoaders.has(loader)) return;
-
-	const existing = languageLoadPromises.get(loader);
-	if (existing) return existing;
-
-	const promise = highlighter
-		.loadLanguage(loader)
-		.then(() => {
-			loadedLanguageLoaders.add(loader);
-		})
-		.finally(() => {
-			languageLoadPromises.delete(loader);
-		});
-	languageLoadPromises.set(loader, promise);
-	return promise;
-}
-
-function refreshCacheEntry(cache: Map<string, string>, key: string, value: string) {
-	cache.delete(key);
-	cache.set(key, value);
-}
-
-function trimCache(cache: Map<string, string>) {
-	while (cache.size > MAX_HIGHLIGHT_CACHE_ENTRIES) {
-		const oldestKey = cache.keys().next().value;
-		if (oldestKey === undefined) return;
-		cache.delete(oldestKey);
-	}
 }
 
 function inlineHtml(value: string) {
@@ -324,15 +200,6 @@ function normalizeCodeBlock(value: string) {
 		.join('\n')
 		.replace(/^\n+|\n+$/g, '')
 		.replace(/\n{3,}/g, '\n\n');
-}
-
-function escapeHtml(value: string) {
-	return value
-		.replaceAll('&', '&amp;')
-		.replaceAll('<', '&lt;')
-		.replaceAll('>', '&gt;')
-		.replaceAll('"', '&quot;')
-		.replaceAll("'", '&#39;');
 }
 
 function distBlock(value: string): MdBlock | undefined {

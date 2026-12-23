@@ -1,11 +1,12 @@
 <script lang="ts">
-	import { goto } from '$app/navigation';
+	import { goto, preloadCode } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { onMount, tick, untrack } from 'svelte';
 	import {
 		photographRoutePath,
 		photographRouteSlug,
 		type Photograph,
+		type PhotographRef,
 		type PhotographyRouteState
 	} from '#lib/photography.ts';
 	import { SITE_DESCRIPTION, SITE_TITLE, TERMINAL_TITLE } from '#lib/site.ts';
@@ -33,12 +34,6 @@
 		tokenizeCommand,
 		type UnixLine
 	} from '#lib/terminal/unix.ts';
-	import {
-		highlightMarkdownCode,
-		parseMarkdown,
-		tokenizeMarkdown,
-		type MarkdownTokens
-	} from '#lib/terminal/markdown.ts';
 	import { isMobileViewport, shouldAvoidImplicitFocusViewport } from '#lib/terminal/media.ts';
 	import { createPostSearchIndex, searchPosts, sortPosts } from '#lib/terminal/search.ts';
 	import {
@@ -46,15 +41,13 @@
 		type BlogPost,
 		type BlogPostMeta,
 		type BlogSort,
+		type PostContent,
 		type ShellLine,
 		type Theme
 	} from '#lib/terminal/types.ts';
-	import BlogBrowser from '#lib/terminal/components/BlogBrowser.svelte';
 	import CompletionMenu from '#lib/terminal/components/CompletionMenu.svelte';
 	import HelpPanel from '#lib/terminal/components/HelpPanel.svelte';
 	import NotFoundPanel from '#lib/terminal/components/NotFoundPanel.svelte';
-	import PhotographyGallery from '#lib/terminal/components/PhotographyGallery.svelte';
-	import PostReader from '#lib/terminal/components/PostReader.svelte';
 	import ProjectsTable from '#lib/terminal/components/ProjectsTable.svelte';
 	import { planeEnter } from '#lib/terminal/motion.ts';
 	import PromptForm from '#lib/terminal/components/PromptForm.svelte';
@@ -63,20 +56,31 @@
 	import WelcomeBanner from '#lib/terminal/components/WelcomeBanner.svelte';
 	import { Button, OutputLine, Prompt, TerminalPage, TerminalViewport } from '#lib/ui/index.ts';
 
+	type BlogBrowserComponent = typeof import('#lib/terminal/components/BlogBrowser.svelte').default;
+	type PhotographyGalleryComponent =
+		typeof import('#lib/terminal/components/PhotographyGallery.svelte').default;
+	type PostReaderComponent = typeof import('#lib/terminal/components/PostReader.svelte').default;
+
 	const ABOUT_PATH = 'about';
 	const THEME_STORAGE_KEY = 'flexoki-theme';
+	// Large views come from the routes that show them, so other pages do not download them.
 	let {
-		data
+		data,
+		PostReader,
+		PhotographyGallery
 	}: {
+		PostReader?: PostReaderComponent;
+		PhotographyGallery?: PhotographyGalleryComponent;
 		data: {
 			posts: BlogPostMeta[];
 			about: BlogPost;
 			asciiSeed: number;
 			post?: BlogPost;
 			photography?: PhotographyRouteState;
-			photographs: Photograph[];
+			photographKeys: string[];
+			photographs?: Photograph[];
 			headerPhotograph?: Photograph;
-			photographyUnavailable: boolean;
+			photographyUnavailable?: boolean;
 			requestedPath?: string;
 			notFound?: boolean;
 		};
@@ -93,8 +97,9 @@
 	let completionMenu = $state<CompletionMenuState>();
 	let cwd = $state(HOME_DIRECTORY);
 	let history = $state<ShellLine[]>([{ kind: 'banner' }]);
-	let activePostPath = $state('');
-	let currentView = $state<'terminal' | 'post'>('terminal');
+	let activePostPath = $state(untrack(() => data.post?.path ?? ''));
+	let currentView = $state<'terminal' | 'post'>(untrack(() => (data.post ? 'post' : 'terminal')));
+	let BlogBrowser = $state.raw<BlogBrowserComponent>();
 	let blogBrowserVisible = $state(false);
 	let photographyBrowserVisible = $state(
 		untrack(
@@ -108,16 +113,12 @@
 	let fzfIndex = $state(0);
 	let blogSort = $state<BlogSort>(DEFAULT_BLOG_SORT);
 	let initializedRoutePath = $state<string>();
-	let theme = $state<Theme>('dark');
 	let terminalViewport = $state<HTMLDivElement>();
 	let terminalScrollback = $state<HTMLDivElement>();
 	let promptInput = $state<HTMLInputElement>();
 	let fzfInput = $state<HTMLInputElement>();
 	let photographyClose = $state<HTMLButtonElement>();
-	let highlightedCode = $state<Record<string, string>>({});
-	let previewMarkdownByPath = $state<Record<string, string>>({});
-	let previewMathByPath = $state<Record<string, Record<string, string>>>({});
-	let previewHighlightedCodeByKey = $state<Record<string, Record<string, string>>>({});
+	let previewByPath = $state.raw<Record<string, PostContent>>({});
 	let mobileViewportHeight = $state<number>();
 	let mobileKeyboardOpen = $state(false);
 	const COMPLETION_LIST_ID = 'prompt-completions';
@@ -127,11 +128,12 @@
 	let commandQueue = Promise.resolve();
 	const mobileShortcuts = ['home', ...helpfulCommands.filter((command) => command !== 'home')];
 
-	let allPhotographs = $derived([
-		...data.photographs,
-		...(data.headerPhotograph ? [data.headerPhotograph] : [])
-	]);
-	let fileSystem = $derived(createFileSystem(posts, allPhotographs));
+	let photographRefs = $derived<PhotographRef[]>(
+		data.photographKeys.map((key) => ({ id: key, objectKey: key }))
+	);
+	// Opening the gallery from another page waits for its route to load.
+	let photographyOpen = $derived(photographyBrowserVisible && !!PhotographyGallery);
+	let fileSystem = $derived(createFileSystem(posts, photographRefs));
 	let postsByPath = $derived(new Map(posts.map((post) => [post.path, post])));
 	let postSearchIndex = $derived(createPostSearchIndex(posts));
 	let selectedPost = $derived<BlogPostMeta>(
@@ -153,39 +155,16 @@
 				? aboutPost
 				: undefined
 	);
-	let postMarkdownTokens = $derived(tokenizeMarkdown(selectedFullPost?.markdown ?? ''));
-	let parsedPost = $derived(
-		parseMarkdown(postMarkdownTokens, highlightedCode, selectedFullPost?.math)
-	);
-	let postViewBlocks = $derived(parsedPost);
 	let fzfResults = $derived(sortPosts(searchPosts(postSearchIndex, fzfQuery), blogSort));
 	let browserSelectedPost = $derived(fzfResults[fzfIndex] ?? selectedPost);
-	let browserPreviewMarkdown = $derived(
+	let browserPreview = $derived(
 		selectedFullPost?.path === browserSelectedPost.path
-			? selectedFullPost.markdown
-			: previewMarkdownByPath[browserSelectedPost.path]
-	);
-	let browserPreviewHighlightKey = $derived(`${theme}:${browserSelectedPost.path}`);
-	let browserPreviewHighlightedCode = $derived(
-		previewHighlightedCodeByKey[browserPreviewHighlightKey] ?? {}
-	);
-	let browserPreviewTokens = $derived(tokenizeMarkdown(browserPreviewMarkdown ?? ''));
-	let browserPreviewBlocks = $derived(
-		parseMarkdown(
-			browserPreviewTokens,
-			browserPreviewHighlightedCode,
-			selectedFullPost?.path === browserSelectedPost.path
-				? selectedFullPost.math
-				: previewMathByPath[browserSelectedPost.path]
-		)
+			? selectedFullPost
+			: previewByPath[browserSelectedPost.path]
 	);
 	let terminalTitleText = $derived(currentView === 'post' ? selectedPost.title : TERMINAL_TITLE);
 	let closeTerminalPanel = $derived(
-		currentView === 'post'
-			? closePostView
-			: photographyBrowserVisible
-				? closeActiveTerminalPanel
-				: undefined
+		currentView === 'post' ? closePostView : photographyOpen ? closeActiveTerminalPanel : undefined
 	);
 	let metaPost = $derived(loadedPost);
 	let metaTitle = $derived(metaPost ? `${metaPost.title} | ${SITE_TITLE}` : SITE_TITLE);
@@ -198,12 +177,7 @@
 	});
 
 	onMount(() => {
-		const savedTheme = document.documentElement.dataset.theme;
-		if (savedTheme === 'dark' || savedTheme === 'light') {
-			theme = savedTheme;
-		} else {
-			document.documentElement.dataset.theme = theme;
-		}
+		document.documentElement.dataset.theme ??= 'dark';
 
 		const stopWatchingMobileViewport = watchMobileViewport();
 
@@ -212,25 +186,17 @@
 			focusPromptIfComfortable();
 		})();
 
-		return stopWatchingMobileViewport;
-	});
+		const cancelPreload = whenIdle(preloadViews);
 
-	$effect(() => {
-		if (currentView === 'post' && selectedFullPost) {
-			void updateHighlightedCode(postMarkdownTokens, selectedFullPost.markdown, theme);
-		} else {
-			highlightedCode = {};
-		}
+		return () => {
+			stopWatchingMobileViewport();
+			cancelPreload();
+		};
 	});
 
 	$effect(() => {
 		const path = browserSelectedPost.path;
-		if (
-			!blogBrowserVisible ||
-			!path ||
-			selectedFullPost?.path === path ||
-			path in previewMarkdownByPath
-		) {
+		if (!blogBrowserVisible || !path || selectedFullPost?.path === path || path in previewByPath) {
 			return;
 		}
 
@@ -238,17 +204,6 @@
 		void loadPreview(path, controller.signal);
 
 		return () => controller.abort();
-	});
-
-	$effect(() => {
-		const path = browserSelectedPost.path;
-		const markdown = browserPreviewMarkdown;
-		const key = browserPreviewHighlightKey;
-		if (!blogBrowserVisible || !path || !markdown || key in previewHighlightedCodeByKey) {
-			return;
-		}
-
-		void updatePreviewHighlightedCode(key, browserPreviewTokens, theme);
 	});
 
 	$effect(() => {
@@ -284,6 +239,34 @@
 			initializedRoutePath = undefined;
 		}
 	});
+
+	function loadBlogBrowser() {
+		return import('#lib/terminal/components/BlogBrowser.svelte').then((module) => {
+			BlogBrowser = module.default;
+		});
+	}
+
+	// Once the page has settled, fetch the views a command may open next, so they open at once.
+	function preloadViews() {
+		void Promise.all([
+			loadBlogBrowser(),
+			preloadCode('/blog/[...slug]'),
+			preloadCode('/about'),
+			preloadCode('/photography/[...slug]')
+		]).catch(() => {
+			// Opening a view loads it again.
+		});
+	}
+
+	/** Safari has no `requestIdleCallback`. */
+	function whenIdle(callback: () => void) {
+		if (!window.requestIdleCallback) {
+			const timer = window.setTimeout(callback, 1000);
+			return () => window.clearTimeout(timer);
+		}
+		const handle = window.requestIdleCallback(callback);
+		return () => window.cancelIdleCallback(handle);
+	}
 
 	function focusPrompt(event: PointerEvent) {
 		if (shouldAvoidImplicitFocus()) return;
@@ -604,7 +587,6 @@
 	}
 
 	function setTheme(nextTheme: Theme) {
-		theme = nextTheme;
 		document.documentElement.dataset.theme = nextTheme;
 		try {
 			localStorage.setItem(THEME_STORAGE_KEY, nextTheme);
@@ -708,6 +690,12 @@
 	}
 
 	async function openBlogSearch() {
+		try {
+			await loadBlogBrowser();
+		} catch {
+			print(['blog: could not load the browser, try again'], 'error');
+			return;
+		}
 		photographyBrowserVisible = false;
 		blogBrowserVisible = true;
 		fzfIndex = Math.max(
@@ -768,7 +756,7 @@
 		}
 	}
 
-	async function openPhotographyPhotograph(photograph: Photograph) {
+	async function openPhotographyPhotograph(photograph: PhotographRef) {
 		photographyPhotoSlug = photographRouteSlug(photograph);
 		blogBrowserVisible = false;
 		photographyBrowserVisible = true;
@@ -827,18 +815,17 @@
 				`${resolve('/api/blog-preview' as const)}?path=${encodeURIComponent(path)}`,
 				{ signal }
 			);
-			const preview = (await response.json()) as {
-				markdown?: string;
-				math?: Record<string, string>;
-			};
-			previewMathByPath = { ...previewMathByPath, [path]: preview.math ?? {} };
-			previewMarkdownByPath = {
-				...previewMarkdownByPath,
-				[path]: response.ok && typeof preview.markdown === 'string' ? preview.markdown : ''
+			const preview = (await response.json()) as Partial<PostContent>;
+			previewByPath = {
+				...previewByPath,
+				[path]:
+					response.ok && typeof preview.markdown === 'string'
+						? { ...preview, markdown: preview.markdown }
+						: { markdown: '' }
 			};
 		} catch (error) {
 			if (!(error instanceof DOMException && error.name === 'AbortError')) {
-				previewMarkdownByPath = { ...previewMarkdownByPath, [path]: '' };
+				previewByPath = { ...previewByPath, [path]: { markdown: '' } };
 			}
 		}
 	}
@@ -870,27 +857,6 @@
 
 	function printLines(lines: UnixLine[]) {
 		history = [...history, ...lines.map(({ text, kind = 'output' }) => ({ kind, text }))];
-	}
-
-	async function updateHighlightedCode(tokens: MarkdownTokens, markdown: string, nextTheme: Theme) {
-		const nextHighlightedCode = await highlightMarkdownCode(tokens, nextTheme);
-		if (selectedFullPost?.markdown === markdown && theme === nextTheme) {
-			highlightedCode = nextHighlightedCode;
-		}
-	}
-
-	async function updatePreviewHighlightedCode(
-		key: string,
-		tokens: MarkdownTokens,
-		nextTheme: Theme
-	) {
-		const nextHighlightedCode = await highlightMarkdownCode(tokens, nextTheme);
-		if (theme === nextTheme) {
-			previewHighlightedCodeByKey = {
-				...previewHighlightedCodeByKey,
-				[key]: nextHighlightedCode
-			};
-		}
 	}
 
 	async function scrollToPrompt() {
@@ -951,8 +917,8 @@
 	viewportHeight={mobileViewportHeight}
 >
 	{#if currentView === 'post'}
-		{#if selectedFullPost}
-			<PostReader post={selectedFullPost} blocks={postViewBlocks} />
+		{#if selectedFullPost && PostReader}
+			<PostReader post={selectedFullPost} />
 		{:else}
 			<TerminalViewport>
 				<OutputLine kind="muted" text={`loading ${selectedPost.path}...`} />
@@ -963,8 +929,8 @@
 			bind:ref={terminalViewport}
 			bind:scrollbackRef={terminalScrollback}
 			live
-			contained={blogBrowserVisible || photographyBrowserVisible}
-			covered={photographyBrowserVisible ? 'always' : blogBrowserVisible ? 'mobile' : undefined}
+			contained={blogBrowserVisible || photographyOpen}
+			covered={photographyOpen ? 'always' : blogBrowserVisible ? 'mobile' : undefined}
 			onpointerdown={focusPrompt}
 		>
 			{#each history as line, index (index)}
@@ -993,7 +959,7 @@
 			{/each}
 
 			{#snippet after()}
-				{#if blogBrowserVisible}
+				{#if blogBrowserVisible && BlogBrowser}
 					<BlogBrowser
 						bind:query={fzfQuery}
 						bind:inputRef={fzfInput}
@@ -1001,7 +967,7 @@
 						results={fzfResults}
 						selectedIndex={fzfIndex}
 						selectedPost={browserSelectedPost}
-						previewBlocks={browserPreviewBlocks}
+						preview={browserPreview}
 						sort={blogSort}
 						onQueryInput={handleQueryInput}
 						onKeydown={handleFzfKeydown}
@@ -1012,9 +978,9 @@
 					/>
 				{/if}
 
-				{#if photographyBrowserVisible}
+				{#if photographyBrowserVisible && PhotographyGallery}
 					<PhotographyGallery
-						photographs={data.photographs}
+						photographs={data.photographs ?? []}
 						headerPhotograph={data.headerPhotograph}
 						unavailable={data.photographyUnavailable}
 						initialPhotoSlug={photographyPhotoSlug}
@@ -1024,7 +990,7 @@
 					/>
 				{/if}
 
-				{#if !blogBrowserVisible && !photographyBrowserVisible}
+				{#if !blogBrowserVisible && !photographyOpen}
 					<div class="command-dock" class:command-dock-keyboard={mobileKeyboardOpen}>
 						<div class="command-shortcuts" aria-label="quick commands">
 							{#each mobileShortcuts as command (command)}

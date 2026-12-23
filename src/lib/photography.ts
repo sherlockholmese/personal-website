@@ -2,6 +2,9 @@ import type { Photograph } from '../content/photography';
 
 export type { Photograph } from '../content/photography';
 
+/** What identifies a photograph outside the gallery, such as in the virtual filesystem. */
+export type PhotographRef = Pick<Photograph, 'id' | 'objectKey'>;
+
 export type PhotographyRouteState = { photoSlug?: string };
 
 /** Widths the server resizes photographs to. Anything else is refused. */
@@ -16,7 +19,7 @@ export function photographVariantSrc(src: string, width: number) {
  * A `srcset` of resized copies no wider than the original, plus the smallest copy as `src`.
  * Unknown dimensions offer every width; the server never enlarges.
  */
-export function photographVariants(src: string, width?: number) {
+export function photographVariants({ src, width }: Pick<Photograph, 'src' | 'width'>) {
 	const widths = PHOTOGRAPH_VARIANT_WIDTHS.filter(
 		(candidate, index) => !width || candidate <= width || index === 0
 	);
@@ -29,15 +32,15 @@ export function photographVariants(src: string, width?: number) {
 	};
 }
 
-export function photographFileName(photograph: Photograph) {
-	return (photograph.objectKey ?? photograph.src).split('/').at(-1) ?? photograph.id;
+export function photographFileName(photograph: PhotographRef) {
+	return (photograph.objectKey ?? photograph.id).split('/').at(-1) ?? photograph.id;
 }
 
-export function photographRouteSlug(photograph: Photograph) {
+export function photographRouteSlug(photograph: PhotographRef) {
 	return (photograph.objectKey ?? photographFileName(photograph)).replace(/\.[^.]+$/, '');
 }
 
-export function photographRoutePath(photograph: Photograph) {
+export function photographRoutePath(photograph: PhotographRef) {
 	return `photography/${photographRouteSlug(photograph).split('/').map(encodeURIComponent).join('/')}`;
 }
 

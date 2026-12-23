@@ -1,8 +1,9 @@
 import { loadPost, postPreviewMarkdown } from '#lib/blog.ts';
+import { highlightMarkdown } from '#lib/server/highlight.ts';
 import { mathFor } from '#lib/server/math.ts';
 import type { RequestHandler } from './$types';
 
-export const GET: RequestHandler = ({ request, url }) => {
+export const GET: RequestHandler = async ({ request, url }) => {
 	const path = url.searchParams.get('path') ?? '';
 	const post = path ? loadPost(path) : undefined;
 
@@ -11,12 +12,22 @@ export const GET: RequestHandler = ({ request, url }) => {
 	}
 
 	// Terminal commands such as `wc` and `grep` need the whole post, not the preview.
-	const markdown = url.searchParams.has('full')
-		? post.markdown
-		: postPreviewMarkdown(post.markdown);
-	const etag = previewEtag(markdown);
+	// They print source, so they get no rendered math or code.
+	const full = url.searchParams.has('full');
+	const markdown = full ? post.markdown : postPreviewMarkdown(post.markdown);
+	const body = JSON.stringify(
+		full
+			? { markdown }
+			: {
+					markdown,
+					math: mathFor(markdown, post.math),
+					code: await highlightMarkdown(markdown)
+				}
+	);
+	const etag = previewEtag(body);
 	const headers = {
 		'cache-control': 'public, max-age=0, must-revalidate',
+		'content-type': 'application/json',
 		etag
 	};
 
@@ -24,14 +35,14 @@ export const GET: RequestHandler = ({ request, url }) => {
 		return new Response(null, { status: 304, headers });
 	}
 
-	return Response.json({ markdown, math: mathFor(markdown, post.math) }, { headers });
+	return new Response(body, { headers });
 };
 
-function previewEtag(markdown: string) {
+function previewEtag(body: string) {
 	let hash = 2166136261;
-	for (let index = 0; index < markdown.length; index += 1) {
-		hash ^= markdown.charCodeAt(index);
+	for (let index = 0; index < body.length; index += 1) {
+		hash ^= body.charCodeAt(index);
 		hash = Math.imul(hash, 16777619);
 	}
-	return `"${(hash >>> 0).toString(16)}-${markdown.length}"`;
+	return `"${(hash >>> 0).toString(16)}-${body.length}"`;
 }

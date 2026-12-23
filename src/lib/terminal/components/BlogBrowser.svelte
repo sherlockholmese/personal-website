@@ -1,9 +1,10 @@
 <script lang="ts">
 	import { tick } from 'svelte';
 	import { Panel, Prose, Select, TagList, TextField, EmptyState } from '#lib/ui/index.ts';
-	import { blogSortOptions, type BlogPostMeta, type BlogSort, type MdBlock } from '../types';
+	import { blogSortOptions, type BlogPostMeta, type BlogSort, type PostContent } from '../types';
 	import { formatPostDate } from '../date';
 	import { shouldHandleFuzzyPickerKeydown } from '../fuzzy-picker';
+	import { parseMarkdown, tokenizeMarkdown } from '../markdown';
 	import { isMobileViewport } from '../media';
 	import MarkdownBlocks from './MarkdownBlocks.svelte';
 
@@ -12,7 +13,7 @@
 		results,
 		selectedIndex,
 		selectedPost,
-		previewBlocks,
+		preview,
 		sort,
 		query = $bindable(''),
 		inputRef = $bindable<HTMLInputElement | undefined>(),
@@ -27,7 +28,7 @@
 		results: BlogPostMeta[];
 		selectedIndex: number;
 		selectedPost: BlogPostMeta;
-		previewBlocks: MdBlock[];
+		preview?: PostContent;
 		sort: BlogSort;
 		query?: string;
 		inputRef?: HTMLInputElement;
@@ -39,6 +40,9 @@
 		onClose: () => void;
 	} = $props();
 
+	let previewBlocks = $derived(
+		preview ? parseMarkdown(tokenizeMarkdown(preview.markdown), preview.code, preview.math) : []
+	);
 	let resultsViewport = $state<HTMLDivElement>();
 	let canScrollUp = $state(false);
 	let canScrollDown = $state(false);

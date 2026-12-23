@@ -215,3 +215,84 @@ function readXmp(xml: string): ImageMetadata {
 		date: date ? `${date[1]}-${date[2]}-${date[3]}` : undefined
 	};
 }
+
+/** Removes location data from a JPEG as it streams through, without changing its length. */
+export function locationRedactor() {
+	let head: Uint8Array[] | undefined = [];
+	let length = 0;
+	const release = (controller: TransformStreamDefaultController<Uint8Array>) => {
+		const bytes = new Uint8Array(length);
+		let offset = 0;
+		for (const chunk of head ?? []) {
+			bytes.set(chunk, offset);
+			offset += chunk.length;
+		}
+		head = undefined;
+		redactLocation(bytes);
+		controller.enqueue(bytes);
+	};
+	return new TransformStream<Uint8Array, Uint8Array>({
+		transform(chunk, controller) {
+			if (!head) return controller.enqueue(chunk);
+			head.push(chunk);
+			length += chunk.length;
+			if (length >= HEADER_BYTES) release(controller);
+		},
+		flush(controller) {
+			if (head) release(controller);
+		}
+	});
+}
+
+/** Blanks EXIF and XMP GPS fields in a JPEG's header, in place. */
+export function redactLocation(bytes: Uint8Array) {
+	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+	let offset = 2;
+	while (offset + 4 <= bytes.length && bytes[offset] === 0xff) {
+		const marker = bytes[offset + 1];
+		if (marker === 0xda || marker === 0xd9) return;
+		const end = Math.min(offset + 2 + view.getUint16(offset + 2), bytes.length);
+		if (marker === 0xe1) {
+			const segment = bytes.subarray(offset + 4, end);
+			if (text(segment, 0, 6) === 'Exif\0\0') redactExifLocation(segment.subarray(6));
+			else if (text(segment, 0, 20) === 'http://ns.adobe.com/') redactXmpLocation(segment);
+		}
+		if (end <= offset + 2) return;
+		offset = end;
+	}
+}
+
+function redactExifLocation(tiff: Uint8Array) {
+	const view = new DataView(tiff.buffer, tiff.byteOffset, tiff.byteLength);
+	const little = text(tiff, 0, 2) === 'II';
+	const typeSizes = [0, 1, 1, 2, 4, 8, 1, 1, 2, 4, 8, 4, 8];
+	const entries = (directory: number) =>
+		directory + 2 <= tiff.length
+			? Array.from(
+					{ length: view.getUint16(directory, little) },
+					(_, index) => directory + 2 + index * 12
+				).filter((entry) => entry + 12 <= tiff.length)
+			: [];
+	if (tiff.length < 8) return;
+	for (const pointer of entries(view.getUint32(4, little))) {
+		if (view.getUint16(pointer, little) !== 0x8825) continue;
+		const directory = view.getUint32(pointer + 8, little);
+		for (const entry of entries(directory)) {
+			const size =
+				(typeSizes[view.getUint16(entry + 2, little)] ?? 0) * view.getUint32(entry + 4, little);
+			const value = view.getUint32(entry + 8, little);
+			if (size > 4) tiff.fill(0, value, value + size);
+			tiff.fill(0, entry, entry + 12);
+		}
+		if (directory + 2 <= tiff.length) view.setUint16(directory, 0, little);
+	}
+}
+
+function redactXmpLocation(segment: Uint8Array) {
+	// Latin-1 maps each byte to one character, so match positions are byte positions.
+	const xml = Buffer.from(segment).toString('latin1');
+	for (const match of xml.matchAll(/exif:GPS\w+(?:\s*=\s*["']|>)([^"'<]*)/g)) {
+		const end = match.index + match[0].length;
+		segment.fill(0x20, end - match[1].length, end);
+	}
+}

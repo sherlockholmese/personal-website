@@ -1,8 +1,7 @@
 import { PHOTOGRAPHY_CDN_URL, PHOTOGRAPHY_HEADER_KEY } from '$app/env/private';
 import type { Photograph } from '../../content/photography';
-import { photographVariants } from '../photography';
 import { fetchPhotoMetadata } from './image-metadata';
-import { photoVersion } from './photo-variants';
+import { photoVersion, warmPhotoVariants } from './photo-variants';
 import { fetchR2List, r2ObjectPrefix, r2Url, validObjectPath } from './r2';
 import { encodeObjectPath } from './s3-signature';
 
@@ -49,6 +48,7 @@ async function readCatalog(): Promise<PhotographyCatalog> {
 		const prefix = r2ObjectPrefix('photography');
 		const objectPrefix = prefix ? `${prefix}/` : '';
 		const photos: Photograph[] = [];
+		const originals: { path: string; version: string }[] = [];
 		const seenTokens = new Set<string>();
 		let token = '';
 		const signal = AbortSignal.timeout(15_000);
@@ -76,10 +76,13 @@ async function readCatalog(): Promise<PhotographyCatalog> {
 					Number(xmlValue(entry[1], 'Size')) <= 0
 				)
 					continue;
+				const version = photoVersion(xmlValue(entry[1], 'ETag'));
+				// Animated GIFs are never resized.
+				if (!/\.gif$/i.test(relativeKey)) originals.push({ path: relativeKey, version });
 				photos.push({
 					id: relativeKey,
 					objectKey: relativeKey,
-					src: photoSource(relativeKey, photoVersion(xmlValue(entry[1], 'ETag'))),
+					src: photoSource(relativeKey, version),
 					alt: 'Photograph'
 				});
 			}
@@ -93,6 +96,7 @@ async function readCatalog(): Promise<PhotographyCatalog> {
 			''
 		);
 		await measurePhotographs(photos);
+		warmPhotoVariants(originals);
 		const headerPhotograph = photos.find((photo) => photo.objectKey === headerKey);
 		return {
 			photographs: photos.filter((photo) => photo !== headerPhotograph),
@@ -123,7 +127,7 @@ function dimensionKey(photo: Photograph) {
 }
 
 /**
- * Adds dimensions and resized sources. Unmeasured photographs are read from R2 in the background;
+ * Adds dimensions. Unmeasured photographs are read from R2 in the background;
  * a cold start waits briefly for them, and later catalogs pick up the rest.
  */
 async function measurePhotographs(photos: Photograph[]) {
@@ -143,7 +147,6 @@ async function measurePhotographs(photos: Photograph[]) {
 	for (const photo of photos) {
 		const size = dimensions.get(dimensionKey(photo));
 		if (size) Object.assign(photo, Object.fromEntries(Object.entries(size).filter(([, v]) => v)));
-		Object.assign(photo, photographVariants(photo.src, size?.width));
 	}
 }
 

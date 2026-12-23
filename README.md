@@ -76,7 +76,8 @@ under `photography/`. Local files remain available for migration, but the UI has
 local-file fallback. Docker excludes them from the image and no longer mounts `dists/`.
 Restart the server after configuring `.env`.
 
-HEAD, byte ranges, conditional requests, and streamed responses are supported.
+HEAD, byte ranges, conditional requests, and streamed responses are supported, except that
+JPEG photographs ignore byte ranges.
 Downloads retain private, no-store caching; published images can be cached for one
 hour. Replace an image under a new filename if it must update immediately.
 An unconfigured bucket returns 503; R2 failures return a generic error without
@@ -98,6 +99,10 @@ prefix for images you intend to publish. There is no hardcoded photograph list.
   forward this site's photo route; the R2 bucket remains private. Leave it empty
   to use the same-origin `/media/photography` route, which Cloudflare can cache.
 
+Resized copies are generated in the background when the server starts and when new photos
+are found, then kept in memory. Location data is removed from original JPEGs as they are
+served; the files in R2 are not changed.
+
 Photos load lazily. Select one to open the full-size viewer and close it to return
 to the same gallery position. The Photography heading shares the blog post title's
 font size, weight, and mobile scaling.
@@ -112,6 +117,13 @@ Photos also appear in the virtual filesystem under `~/photography`, preserving
 R2 subfolders. `cat` opens their viewer. Existing folder-based photo URLs continue
 to work, and folder URLs open the same complete gallery. Unique filename-only
 photo URLs are supported too.
+
+## Page caching
+
+HTML pages are sent with `s-maxage=600, stale-while-revalidate=3600`. Cloudflare does not cache
+HTML by default, so add a cache rule that makes page URLs eligible for cache and respects origin
+headers, excluding `/api/*` and `/dist/*`. Purge the cache after each deploy: older pages name
+script and style files that a new build removes.
 
 ## Protected email reveal
 

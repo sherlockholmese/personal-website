@@ -4,6 +4,7 @@ import {
 	photoVariantsSupported,
 	photoVersion
 } from '#lib/server/photo-variants.ts';
+import { locationRedactor } from '#lib/server/image-metadata.ts';
 import { serveR2Object } from '#lib/server/r2.ts';
 import type { RequestHandler } from './$types';
 
@@ -33,12 +34,28 @@ const photograph: RequestHandler = async ({ params, request, url }) => {
 		return serveVariant(request, file, Number(width), version);
 	}
 
-	const response = await serveR2Object(request, 'photography', file, contentType);
+	const jpeg = contentType === 'image/jpeg';
+	const response = await serveR2Object(
+		jpeg ? withoutRange(request) : request,
+		'photography',
+		file,
+		contentType
+	);
 	const etag = response.headers.get('etag');
 	if (response.ok && version && etag && photoVersion(etag) === version)
 		response.headers.set('Cache-Control', IMMUTABLE);
-	return response;
+	if (!jpeg || !response.ok) return response;
+	response.headers.set('Accept-Ranges', 'none');
+	return new Response(response.body?.pipeThrough(locationRedactor()) ?? null, response);
 };
+
+// Location data can only be removed from a JPEG read from its start.
+function withoutRange(request: Request) {
+	const headers = new Headers(request.headers);
+	headers.delete('range');
+	headers.delete('if-range');
+	return new Request(request.url, { method: request.method, headers, signal: request.signal });
+}
 
 async function serveVariant(request: Request, file: string, width: number, version?: string) {
 	try {
